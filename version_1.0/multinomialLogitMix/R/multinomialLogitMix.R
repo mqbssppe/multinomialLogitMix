@@ -824,7 +824,7 @@ mixLoglikelihood_GLM <- function (y, theta, pi){
 }
 
 
-multinomial_logistic_EM <- function(y, x, K, w_start, b_start, maxIter = 1000, emthreshold = 1e-8, maxNR = 5, nCores = NULL, verbose = FALSE, R0, method){
+multinomial_logistic_EM <- function(y, x, K, w_start, b_start, maxIter = 1000, emthreshold = 1e-8, maxNR = 5, verbose = FALSE, R0, method){
 #	y:	multinomial response matrix
 #	x:	design matrix
 	n <- dim(y)[1]
@@ -839,7 +839,7 @@ multinomial_logistic_EM <- function(y, x, K, w_start, b_start, maxIter = 1000, e
 
 	if(K == 1){
 		w <- t(t(rep(1,n)))
-		mStep <- newton_raphson_mstep(y = y, X = x, b = b, w = w, maxNR = maxNR+5, R0 = R0, method = method)
+		mStep <- newton_raphson_mstep(y = y, X = x, b = b, w = w, maxNR = maxNR+5, R0 = R0, method = method, verbose = verbose)
 		b <- mStep$b
 		theta[,,1] <- mStep$theta
 		loglik <- mixLoglikelihood_GLM(y, theta, pi = 1)$ll
@@ -877,12 +877,7 @@ multinomial_logistic_EM <- function(y, x, K, w_start, b_start, maxIter = 1000, e
 		b_start <- array(data=-0.2*runif((D-1)*p*K)+0.1,dim=c(D-1,p,K))		
 	}
 	b <- b_start
-#	if(!is.null(nCores)){
-#		registerDoParallel(nCores)
-#		mStep <- newton_raphson_mstep2(y = y, X = x, b = b, w = w, maxNR = maxNR)
-#	}else{
-		mStep <- newton_raphson_mstep(y = y, X = x, b = b, w = w, maxNR = maxNR, R0 = R0, method = method)
-#	}
+	mStep <- newton_raphson_mstep(y = y, X = x, b = b, w = w, maxNR = maxNR, R0 = R0, method = method, verbose = verbose)
 
 	b <- mStep$b
 	theta <- theta_start <- mStep$theta
@@ -926,11 +921,7 @@ multinomial_logistic_EM <- function(y, x, K, w_start, b_start, maxIter = 1000, e
 	#	MIX WEIGHTS
 		pr <- apply(w, 2, mean)
 	#	REGRESSION  COEFFICIENTS
-#		if(is.null(nCores)){
-			mStep <- newton_raphson_mstep(y = y, X = x, b = b, w = w, maxNR = maxNR, R0 = R0, method = method)
-#		}else{
-#			mStep <- newton_raphson_mstep2(y = y, X = x, b = b, w = w, maxNR = maxNR)
-#		}
+		mStep <- newton_raphson_mstep(y = y, X = x, b = b, w = w, maxNR = maxNR, R0 = R0, method = method, verbose = verbose)
 		b <- mStep$b
 		theta <- mStep$theta
 		LL <- mixLoglikelihood_GLM(y, theta, pr)
@@ -950,7 +941,6 @@ multinomial_logistic_EM <- function(y, x, K, w_start, b_start, maxIter = 1000, e
 		}
 #		}
 	}
-#	if(!is.null(nCores)){stopImplicitCluster()}
 	result <- vector('list',length=4)
 	result[[1]] <- pr
 	result[[2]] <- b
@@ -965,8 +955,7 @@ multinomial_logistic_EM <- function(y, x, K, w_start, b_start, maxIter = 1000, e
 
 
 # this is the parallel version
-splitEM_GLM <- function(y, x, K, smallerModel = NULL, tsplit = 10, maxIter = 20, emthreshold = 1e-8, maxNR=5, nCores, split = TRUE, R0, method){
-	registerDoParallel(cores = nCores)
+splitEM_GLM <- function(y, x, K, smallerModel = NULL, tsplit = 10, maxIter = 20, emthreshold = 1e-8, maxNR=5, split = TRUE, R0, method, verbose = FALSE){
 	n <- dim(y)[1]
 	D <- dim(y)[2]
 	p <- dim(x)[2]
@@ -989,9 +978,9 @@ splitEM_GLM <- function(y, x, K, smallerModel = NULL, tsplit = 10, maxIter = 20,
 		m <- length(full.components)
 	}
 
-#	for(iter in 2:tsplit){
-	parLoop <- foreach(iter = 1:tsplit, .export = ls(envir = globalenv())) %dopar% 
-	{
+	parLoop <- vector("list", tsplit)
+	for (iter in 1:tsplit) {
+		if(verbose) print(paste("on split", iter, "of", tsplit))
 		if(split){
 			w <- matrix(0, nrow = n, ncol = K)
 			split.cluster <- sample(full.components, 1)
@@ -1021,22 +1010,21 @@ splitEM_GLM <- function(y, x, K, smallerModel = NULL, tsplit = 10, maxIter = 20,
 	#				emthreshold = emthreshold, maxNR=maxNR, verbose = F)$beta
 	#		}
 			smallEM <- multinomial_logistic_EM(y=y, x=x, K=K, w_start = w, b_start = b, 
-					maxIter = maxIter, emthreshold = emthreshold, maxNR=maxNR, R0 = R0, method = method)
+					maxIter = maxIter, emthreshold = emthreshold, maxNR=maxNR, R0 = R0, method = method, verbose = verbose)
 		}else{
 			smallEM <- multinomial_logistic_EM(y=y, x=x, K=K, 
-					maxIter = maxIter, emthreshold = emthreshold, maxNR=maxNR, R0 = R0, method = method)			
+					maxIter = maxIter, emthreshold = emthreshold, maxNR=maxNR, R0 = R0, method = method, verbose = verbose)
 		}
-		smallEM
+		parLoop[[iter]] <- smallEM
 	}
-	stopImplicitCluster()
+	#stopImplicitCluster()
 	maxIndex <- which.max(unlist(lapply(parLoop, function(x)tail(x$logLikelihood,1))))
 	bestRun <- parLoop[[maxIndex]]
 	return(bestRun)
 }
 
 
-shakeEM_GLM <- function(y, x, K, equalModel, tsplit = 10, maxIter = 20, emthreshold = 1e-8, maxNR=5, nCores, split = TRUE, R0, method){
-	registerDoParallel(cores = nCores)
+shakeEM_GLM <- function(y, x, K, equalModel, tsplit = 10, maxIter = 20, emthreshold = 1e-8, maxNR=5, split = TRUE, R0, method, verbose = FALSE){
 	n <- dim(y)[1]
 	D <- dim(y)[2]
 	p <- dim(x)[2]
@@ -1056,9 +1044,8 @@ shakeEM_GLM <- function(y, x, K, equalModel, tsplit = 10, maxIter = 20, emthresh
 		m <- length(full.components)
 	}
 
-#	for(iter in 2:tsplit){
-	parLoop <- foreach(iter = 1:tsplit, .export = ls(envir = globalenv())) %dopar% 
-	{
+	parLoop <- vector("list", tsplit)
+	for(iter in 1:tsplit){
 		if(length(full.components) > 1){
 			w <- matrix(0, nrow = n, ncol = K)
 			clusters <- sample(full.components, 2)
@@ -1069,8 +1056,8 @@ shakeEM_GLM <- function(y, x, K, equalModel, tsplit = 10, maxIter = 20, emthresh
 			index12_EM <- multinomial_logistic_EM(y = y[index12, ], x = x[index12, ], K = 2, 
 					maxIter = maxIter, 
 					emthreshold = emthreshold,
-					maxNR = maxNR, nCores = 1,
-					verbose = F, R0 = R0, method = method)
+					maxNR = maxNR,
+					verbose = verbose, R0 = R0, method = method)
 			w[ ,1:K] <- equalModel$posteriorProbabilities
 			u.numbers <- index12_EM$posteriorProbabilities[,1]
 
@@ -1086,16 +1073,15 @@ shakeEM_GLM <- function(y, x, K, equalModel, tsplit = 10, maxIter = 20, emthresh
 			b[,,clusters[1]] = index12_EM$b[,,1]
 			b[,,clusters[2]] = index12_EM$b[,,2]  
 			smallEM <- multinomial_logistic_EM(y = y, x = x, K = K, w_start = w, b_start = b, 
-					maxIter = maxIter, emthreshold = emthreshold, maxNR=maxNR, R0 = R0, method = method)
+					maxIter = maxIter, emthreshold = emthreshold, maxNR=maxNR, R0 = R0, method = method, verbose = verbose)
 			#cat(paste0('shake: (', clusters[1], ', ', clusters[2],') LogL = ', 
 			#	tail(round(smallEM$logLikelihood,2),1)),'\n')
 		}else{
 			smallEM <- multinomial_logistic_EM(y=y, x=x, K=K, 
-					maxIter = maxIter, emthreshold = emthreshold, maxNR=maxNR, R0 = R0, method = method)			
+					maxIter = maxIter, emthreshold = emthreshold, maxNR=maxNR, R0 = R0, method = method, verbose = verbose)			
 		}
-		smallEM
+		parLoop[[iter]] <- smallEM
 	}
-	stopImplicitCluster()
 	maxIndex <- which.max(unlist(lapply(parLoop, function(x)tail(x$logLikelihood,1))))
 	bestRun <- parLoop[[maxIndex]]
 	return(bestRun)
@@ -1109,7 +1095,7 @@ shakeEM_GLM <- function(y, x, K, equalModel, tsplit = 10, maxIter = 20, emthresh
 
 
 
-mix_mnm_logistic <- function(y, X, Kmax = 10, maxIter = 100, emthreshold = 1e-8, maxNR = 5, nCores, tsplit=8, msplit=5, split = TRUE, shake = TRUE, random = TRUE, criterion = 'ICL', plotting = FALSE, R0 = 0.1, method = 5){
+mix_mnm_logistic <- function(y, X, Kmax = 10, maxIter = 100, emthreshold = 1e-8, maxNR = 5, tsplit=8, msplit=5, split = TRUE, shake = TRUE, random = TRUE, criterion = 'ICL', plotting = FALSE, R0 = 0.1, method = 5, verbose = FALSE){
 	s <- rowSums(y)
 	p <- dim(X)[2]
 	n <- dim(y)[1]
@@ -1131,13 +1117,13 @@ mix_mnm_logistic <- function(y, X, Kmax = 10, maxIter = 100, emthreshold = 1e-8,
 			cat(paste0('SPLIT Small EM initialization for K = ',K, '...') )
 			findStartValues <- splitEM_GLM(y=y, x=X, K = K, smallerModel = runEM[[K-1]], 
 					tsplit = tsplit, maxIter = msplit, emthreshold = emthreshold, 
-					maxNR = maxNR, nCores = nCores, R0 = R0, method = method)
+					maxNR = maxNR, R0 = R0, method = method, verbose = verbose)
 			if(shake){
 				cat(paste0(' log-likelihood = ', round(tail(findStartValues$logLikelihood,1),2)), '\n' )
 				cat(paste0('SHAKE Small EM initialization for K = ',K, '...') )
 				shakeEM <- shakeEM_GLM(y = y, x = X, K = K, equalModel = findStartValues, 
-				tsplit = tsplit, emthreshold=emthreshold, nCores = nCores, 
-				maxIter = msplit, maxNR = maxNR, R0 = R0, method = method)
+				tsplit = tsplit, emthreshold=emthreshold,
+				maxIter = msplit, maxNR = maxNR, R0 = R0, method = method, verbose = verbose)
 				splitL <- tail(findStartValues$logLikelihood,1)
 				shakeL <- tail(shakeEM$logLikelihood,1)
 				if(is.numeric(shakeL) == F){shakeL <- splitL - 1}
@@ -1151,7 +1137,7 @@ mix_mnm_logistic <- function(y, X, Kmax = 10, maxIter = 100, emthreshold = 1e-8,
 				cat(paste0('RANDOM Small EM initialization for K = ',K, '...') )
 				findStartValues2 <- splitEM_GLM(y=y, x=X, K = K,  
 						tsplit = tsplit, maxIter = msplit, emthreshold = emthreshold, 
-						maxNR = maxNR, nCores = nCores, split = FALSE, R0 = R0, method = method)
+						maxNR = maxNR, split = FALSE, R0 = R0, method = method, verbose = verbose)
 				l1 <- tail(findStartValues$logLikelihood,1)
 				l2 <- tail(findStartValues2$logLikelihood,1)		
 				if(l2 > l1){
@@ -1164,7 +1150,7 @@ mix_mnm_logistic <- function(y, X, Kmax = 10, maxIter = 100, emthreshold = 1e-8,
 			cat(paste0('RANDOM Small EM initialization for K = ',K, '...') )
 			findStartValues <- splitEM_GLM(y=y, x=X, K = K,  
 					tsplit = tsplit, maxIter = msplit, emthreshold = emthreshold, 
-					maxNR = maxNR, nCores = nCores, split = FALSE, R0 = R0, method = method)			
+					maxNR = maxNR, split = FALSE, R0 = R0, method = method, verbose = verbose)
 		}
 		cat(paste0(' log-likelihood = ', round(tail(findStartValues$logLikelihood,1),2)), '\n' )
 		cat(paste0('Running EM for K = ',K) ,'\n')
@@ -1173,14 +1159,14 @@ mix_mnm_logistic <- function(y, X, Kmax = 10, maxIter = 100, emthreshold = 1e-8,
 				b_start =  findStartValues$beta,
 				maxIter = maxIter, 
 				emthreshold = emthreshold,
-				maxNR = maxNR, nCores = nCores,
+				maxNR = maxNR,
 				verbose = TRUE, R0 = R0, method = method)
 
 		if(FALSE){
 			cat(paste0('     SHAKE Small EM initialization for K = ',K, '...') )
 			shakeEM <- shakeEM_GLM(y = y, x = X, K = K, equalModel = runEM[[K]], 
-				tsplit = tsplit, emthreshold=emthreshold, nCores = nCores, 
-				maxIter = msplit, maxNR = maxNR, R0 = R0, method = method)
+				tsplit = tsplit, emthreshold=emthreshold,
+				maxIter = msplit, maxNR = maxNR, R0 = R0, method = method, verbose = TRUE)
 			findStartValues <- shakeEM
 			cat(paste0(' log-likelihood = ', round(tail(findStartValues$logLikelihood,1),2)), '\n' )
 			cat(paste0('     RE-Running EM for K = ',K) ,'\n')
@@ -1189,7 +1175,7 @@ mix_mnm_logistic <- function(y, X, Kmax = 10, maxIter = 100, emthreshold = 1e-8,
 				b_start =  findStartValues$beta,
 				maxIter = maxIter, 
 				emthreshold = emthreshold,
-				maxNR = maxNR, nCores = nCores,
+				maxNR = maxNR,
 				verbose = TRUE, R0 = R0, method = method)
 
 		}
@@ -1434,7 +1420,7 @@ gibbs_mala_sampler <- function(y, X, tau = 0.00003, nu2,  K, mcmc_iter = 100, al
 #		random EM initialization
 		cat(paste0('    EM initialization...'))
 		mnm_em <- multinomial_logistic_EM(y = y, x = X, K = K, maxIter = em_iter, 
-			emthreshold = 1e-8, maxNR = 5, nCores = NULL, verbose = FALSE, R0 = 0.1, method = 5)
+			emthreshold = 1e-8, maxNR = 5, verbose = verbose, R0 = 0.1, method = 5)
 		cat(paste0('    OK'), '\n')
 #		mnm_em <- splitEM_GLM(y=y, x=X, K = K,  
 #				tsplit = em_starts, maxIter = em_iter, emthreshold = 1e-8, 
@@ -2031,13 +2017,13 @@ multinomialLogitMix <- function(response,
 
 	if(splitSmallEM){
 		em_run <- mix_mnm_logistic(y = response, X = design_matrix, Kmax = Kmax, maxIter = em_parameters$maxIter, 
-			emthreshold = em_parameters$emthreshold, maxNR = em_parameters$maxNR, nCores = nCores, tsplit = em_parameters$tsplit, 
-			msplit = em_parameters$msplit, split = TRUE, R0 = em_parameters$R0, method = 5, plotting = em_parameters$plotting)
+			emthreshold = em_parameters$emthreshold, maxNR = em_parameters$maxNR, tsplit = em_parameters$tsplit,
+			msplit = em_parameters$msplit, split = TRUE, R0 = em_parameters$R0, method = 5, plotting = em_parameters$plotting, verbose = verbose)
 	}else{
 		if(method == "EM"){
 			em_run <- mix_mnm_logistic(y = response, X = design_matrix, Kmax = Kmax, maxIter = em_parameters$maxIter, 
-				emthreshold = em_parameters$emthreshold, maxNR = em_parameters$maxNR, nCores = nCores, tsplit = em_parameters$tsplit, 
-				msplit = em_parameters$msplit, split = FALSE, R0 = em_parameters$R0, method = 5, plotting = em_parameters$plotting)
+				emthreshold = em_parameters$emthreshold, maxNR = em_parameters$maxNR, tsplit = em_parameters$tsplit,
+				msplit = em_parameters$msplit, split = FALSE, R0 = em_parameters$R0, method = 5, plotting = em_parameters$plotting, verbose = verbose)
 		}else{
 		em_run = NA}
 	}
