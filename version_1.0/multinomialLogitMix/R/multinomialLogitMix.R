@@ -55,14 +55,14 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		G <- array(data = NA, dim = c(n, D - 1, K))
 		s <- rowSums(y)
 		normConst <- lgamma(s + 1) - rowSums(lgamma(y + 1))
-		FirstDerivative <- array(data = NA, dim = c(p, D-1) )
+		#FirstDerivative <- array(data = NA, dim = c(p, D-1) )
 		SecondDerivative <- array(data = NA, dim = c((D-1)*p, (D-1)*p) )
 		theta <- array(data = NA, dim = c(n, D, K))
 		llValues <- numeric(maxNR+1)
 		terminateNR <- FALSE
 		nr_iterations <- 0
 		sc <- numeric(maxNR)
-		sum1 <- matrix(0, nrow = n, ncol=D)
+		#sum1 <- matrix(0, nrow = n, ncol=D)
 		bStart <- b
 
 		pr <- apply(w, 2, mean)
@@ -72,11 +72,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		bLongOld <- c()
 		cll <- 0
 		for(k in 1:K){
-			for(d in 1:(D-1)){
-				G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-				sum1[,d+1] <- G[,d,k]
-			}
-			lastCol <- rowLogSumExps(sum1)
+			G[,,k] <- tcrossprod(X, b[,,k])
+			lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 			G[,,k] <- G[,,k] - lastCol
 	#			G <- G/sum1
 			theta[ , 1:(D-1), k] <- G[,,k]
@@ -114,52 +111,38 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 				G[,,k] <- exp(G[,,k])
 				motorhead <- matrix(rep(w[,k],D-1),ncol=D-1) * (y[,-D] - s*G[,,k])
 				protector <- s * w[,k] * G[,,k]
+				FirstDerivative <- crossprod(motorhead, X)
 				for(r in 1:p){
-					FirstDerivative[r, ] <- t(motorhead) %*% X[,r]
-					for(h in 1:p){
-						nocturnus <- matrix(protector*X[,r]*X[,h], n, D - 1)
-						for(d in 1:(D-1)){
-							i <- (r-1)*(D-1) + d
-							for(d2 in 1:(D-1)){
-								j <- (h-1)*(D-1) + d2
-								if(j >= i){
-									kron_delta <- 0
-									if(d2 == d){kron_delta = 1}
-									SecondDerivative[i, j] <- sum(
-										nocturnus[,d]*(kron_delta - G[,d2,k]) )
-								}else{
-									SecondDerivative[i, j] <- SecondDerivative[j, i]
-								}
-							}
+					for(h in r:p){
+						nocturnus <- protector*X[,r]*X[,h]
+						range1 <- seq((r-1)*(D-1)+1, r*(D-1))
+						range2 <- seq((h-1)*(D-1)+1, h*(D-1))
+						SecondDerivative[range1, range2] <-
+							crossprod(nocturnus, G[,,k]) - diag(colSums(nocturnus))
+						if (r != h) {
+							SecondDerivative[range2, range1] <- SecondDerivative[range1, range2]
 						}
 					}
 				}
-				SecondDerivative <- -SecondDerivative
 				SecondDerivative[is.na(SecondDerivative)] <- 0
 				grammes <- ((k - 1) * (D-1) * p + 1):(k * (D-1) * p) 
 				stiles  <- grammes
 				SD_long[grammes, stiles] <- SecondDerivative
 				# compute alpha 
-				lambda.1 <- max(eigen(SecondDerivative)$values)
+				lambda.1 <- max(eigen(SecondDerivative, only.values = TRUE)$values)
 				norm.SS <-sqrt(sum(FirstDerivative^2))
 				alpha <- lambda.1 + R * norm.SS		
 				# compute modified Hessian
 				BB <- SecondDerivative - (alpha > 0) * alpha *unityMatrix			
-				FD_long <- c(FD_long, c(t(FirstDerivative)))
+				FD_long <- c(FD_long, c(FirstDerivative))
 				# N-R update
-				sepultura <- tryCatch(
-					qr.coef(qr(BB, tol = 1e-300), c(t(FirstDerivative))),
-					error=function(e)return(0)
-				)
+				sepultura <- solve(BB, c(FirstDerivative))
 				bVector <- c(b[,,k]) - sepultura
 				bVectorOld <- as.vector(b[,,k])
 				b[,,k] <- matrix(bVector, nrow = D-1, ncol = p)
 				bLongNew <- c(bLongNew, b[,,k])
-				for(d in 1:(D-1)){
-					G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-					sum1[,d+1] <- G[,d,k]
-				}
-				lastCol <- rowLogSumExps(sum1)
+				G[,,k] <- tcrossprod(X, b[,,k])
+				lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 				G[,,k] <- G[,,k] - lastCol
 				theta[ , 1:(D-1), k] <- G[,,k]
 				theta[ , D, k] <- -lastCol
@@ -247,13 +230,13 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		D <- dim(b)[1]+1
 		G <- array(data = NA, dim = c(n, D - 1, K))
 		s <- rowSums(y)
-		FirstDerivative <- array(data = NA, dim = c(p, D-1) )
+		#FirstDerivative <- array(data = NA, dim = c(p, D-1) )
 		SecondDerivative <- array(data = NA, dim = c((D-1)*p, (D-1)*p) )
 		theta <- array(data = NA, dim = c(n, D, K))
 		terminateNR <- FALSE
 		nr_iterations <- 0
 		sc <- numeric(maxNR)
-		sum1 <- matrix(0, nrow = n, ncol=D)
+		#sum1 <- matrix(0, nrow = n, ncol=D)
 		bStart <- b
 
 		pr <- apply(w, 2, mean)
@@ -262,11 +245,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		# initial state
 		bLongOld <- c()
 		for(k in 1:K){
-			for(d in 1:(D-1)){
-				G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-				sum1[,d+1] <- G[,d,k]
-			}
-			lastCol <- rowLogSumExps(sum1)
+			G[,,k] <- tcrossprod(X, b[,,k])
+			lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 			G[,,k] <- G[,,k] - lastCol
 	#			G <- G/sum1
 			theta[ , 1:(D-1), k] <- G[,,k]
@@ -301,52 +281,38 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 				G[,,k] <- exp(G[,,k])
 				motorhead <- matrix(rep(w[,k],D-1),ncol=D-1) * (y[,-D] - s*G[,,k])
 				protector <- s * w[,k] * G[,,k]
+				FirstDerivative <- crossprod(motorhead, X)
 				for(r in 1:p){
-					FirstDerivative[r, ] <- t(motorhead) %*% X[,r]
-					for(h in 1:p){
-						nocturnus <- matrix(protector*X[,r]*X[,h], n, D - 1)
-						for(d in 1:(D-1)){
-							i <- (r-1)*(D-1) + d
-							for(d2 in 1:(D-1)){
-								j <- (h-1)*(D-1) + d2
-								if(j >= i){
-									kron_delta <- 0
-									if(d2 == d){kron_delta = 1}
-									SecondDerivative[i, j] <- sum(
-										nocturnus[,d]*(kron_delta - G[,d2,k]) )
-								}else{
-									SecondDerivative[i, j] <- SecondDerivative[j, i]
-								}
-							}
+					for(h in r:p){
+						nocturnus <- protector*X[,r]*X[,h]
+						range1 <- seq((r-1)*(D-1)+1, r*(D-1))
+						range2 <- seq((h-1)*(D-1)+1, h*(D-1))
+						SecondDerivative[range1, range2] <-
+							crossprod(nocturnus, G[,,k]) - diag(colSums(nocturnus))
+						if (r != h) {
+							SecondDerivative[range2, range1] <- SecondDerivative[range1, range2]
 						}
 					}
 				}
-				SecondDerivative <- -SecondDerivative
 				SecondDerivative[is.na(SecondDerivative)] <- 0
 				grammes <- ((k - 1) * (D-1) * p + 1):(k * (D-1) * p) 
 				stiles  <- grammes
 				SD_long[grammes, stiles] <- SecondDerivative
 				# compute alpha 
-				lambda.1 <- max(eigen(SecondDerivative)$values)
+				lambda.1 <- max(eigen(SecondDerivative, only.values = TRUE)$values)
 				norm.SS <-sqrt(sum(FirstDerivative^2))
 				alpha <- lambda.1 + R * norm.SS		
 				# compute modified Hessian
 				BB <- SecondDerivative - (alpha > 0) * alpha *unityMatrix			
-				FD_long <- c(FD_long, c(t(FirstDerivative)))
+				FD_long <- c(FD_long, c(FirstDerivative))
 				# N-R update
-				sepultura <- tryCatch(
-					qr.coef(qr(BB, tol = 1e-300), c(t(FirstDerivative))),
-					error=function(e)return(0)
-				)
+				sepultura <- solve(BB, c(FirstDerivative))
 				bVector <- c(b[,,k]) - sepultura
 				bVectorOld <- as.vector(b[,,k])
 				b[,,k] <- matrix(bVector, nrow = D-1, ncol = p)
 				bLongNew <- c(bLongNew, b[,,k])
-				for(d in 1:(D-1)){
-					G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-					sum1[,d+1] <- G[,d,k]
-				}
-				lastCol <- rowLogSumExps(sum1)
+				G[,,k] <- tcrossprod(X, b[,,k])
+				lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 				G[,,k] <- G[,,k] - lastCol
 				theta[ , 1:(D-1), k] <- G[,,k]
 				theta[ , D, k] <- -lastCol
@@ -431,13 +397,13 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		D <- dim(b)[1]+1
 		G <- array(data = NA, dim = c(n, D - 1, K))
 		s <- rowSums(y)
-		FirstDerivative <- array(data = NA, dim = c(p, D-1) )
+		#FirstDerivative <- array(data = NA, dim = c(p, D-1) )
 		SecondDerivative <- array(data = NA, dim = c((D-1)*p, (D-1)*p) )
 		theta <- array(data = NA, dim = c(n, D, K))
 		terminateNR <- FALSE
 		nr_iterations <- 0
 		sc <- numeric(maxNR)
-		sum1 <- matrix(0, nrow = n, ncol=D)
+		#sum1 <- matrix(0, nrow = n, ncol=D)
 		bStart <- b
 
 		pr <- apply(w, 2, mean)
@@ -446,11 +412,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		# initial state
 		
 		for(k in 1:K){
-			for(d in 1:(D-1)){
-				G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-				sum1[,d+1] <- G[,d,k]
-			}
-			lastCol <- rowLogSumExps(sum1)
+			G[,,k] <- tcrossprod(X, b[,,k])
+			lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 			G[,,k] <- G[,,k] - lastCol
 	#			G <- G/sum1
 			theta[ , 1:(D-1), k] <- G[,,k]
@@ -477,50 +440,36 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 				G[,,k] <- exp(G[,,k])
 				motorhead <- matrix(rep(w[,k],D-1),ncol=D-1) * (y[,-D] - s*G[,,k])
 				protector <- s * w[,k] * G[,,k]
+				FirstDerivative <- crossprod(motorhead, X)
 				for(r in 1:p){
-					FirstDerivative[r, ] <- t(motorhead) %*% X[,r]
-					for(h in 1:p){
-						nocturnus <- matrix(protector*X[,r]*X[,h], n, D - 1)
-						for(d in 1:(D-1)){
-							i <- (r-1)*(D-1) + d
-							for(d2 in 1:(D-1)){
-								j <- (h-1)*(D-1) + d2
-								if(j >= i){
-									kron_delta <- 0
-									if(d2 == d){kron_delta = 1}
-									SecondDerivative[i, j] <- sum(
-										nocturnus[,d]*(kron_delta - G[,d2,k]) )
-								}else{
-									SecondDerivative[i, j] <- SecondDerivative[j, i]
-								}
-							}
+					for(h in r:p){
+						nocturnus <- protector*X[,r]*X[,h]
+						range1 <- seq((r-1)*(D-1)+1, r*(D-1))
+						range2 <- seq((h-1)*(D-1)+1, h*(D-1))
+						SecondDerivative[range1, range2] <-
+							crossprod(nocturnus, G[,,k]) - diag(colSums(nocturnus))
+						if (r != h) {
+							SecondDerivative[range2, range1] <- SecondDerivative[range1, range2]
 						}
 					}
 				}
-				SecondDerivative <- -SecondDerivative
 				SecondDerivative[is.na(SecondDerivative)] <- 0
 				
 				# compute alpha 
-				lambda.1 <- max(eigen(SecondDerivative)$values)
+				lambda.1 <- max(eigen(SecondDerivative, only.values = TRUE)$values)
 				norm.SS <-sqrt(sum(FirstDerivative^2))
 				alpha <- lambda.1 + R * norm.SS		
 				# compute modified Hessian
 				BB <- SecondDerivative - (alpha > 0) * alpha *unityMatrix			
 				
 				# N-R update
-				sepultura <- tryCatch(
-					qr.coef(qr(BB, tol = 1e-300), c(t(FirstDerivative))),
-					error=function(e)return(0)
-				)
+				sepultura <- solve(BB, c(FirstDerivative))
 				bVector <- c(b[,,k]) - sepultura
 				bVectorOld <- as.vector(b[,,k])
 				b[,,k] <- matrix(bVector, nrow = D-1, ncol = p)
-				
-				for(d in 1:(D-1)){
-					G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-					sum1[,d+1] <- G[,d,k]
-				}
-				lastCol <- rowLogSumExps(sum1)
+
+				G[,,k] <- tcrossprod(X, b[,,k])
+				lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 				G[,,k] <- G[,,k] - lastCol
 				theta[ , 1:(D-1), k] <- G[,,k]
 				theta[ , D, k] <- -lastCol
@@ -575,13 +524,13 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		D <- dim(b)[1]+1
 		G <- array(data = NA, dim = c(n, D - 1, K))
 		s <- rowSums(y)
-		FirstDerivative <- array(data = NA, dim = c(p, D-1) )
+		#FirstDerivative <- array(data = NA, dim = c(p, D-1) )
 		SecondDerivative <- array(data = NA, dim = c((D-1)*p, (D-1)*p) )
 		theta <- array(data = NA, dim = c(n, D, K))
 		terminateNR <- FALSE
 		nr_iterations <- 0
 		sc <- numeric(maxNR)
-		sum1 <- matrix(0, nrow = n, ncol=D)
+		#sum1 <- matrix(0, nrow = n, ncol=D)
 		bStart <- b
 
 		pr <- apply(w, 2, mean)
@@ -590,11 +539,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		# initial state
 		stepSize <- 1
 		for(k in 1:K){
-			for(d in 1:(D-1)){
-				G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-				sum1[,d+1] <- G[,d,k]
-			}
-			lastCol <- rowLogSumExps(sum1)
+			G[,,k] <- tcrossprod(X, b[,,k])
+			lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 			G[,,k] <- G[,,k] - lastCol
 	#			G <- G/sum1
 			theta[ , 1:(D-1), k] <- G[,,k]
@@ -624,33 +570,22 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 				if(reDO == FALSE){
 					motorhead <- matrix(rep(w[,k],D-1),ncol=D-1) * (y[,-D] - s*G[,,k])
 					protector <- s * w[,k] * G[,,k]
+					FirstDerivative <- crossprod(motorhead, X)
 					for(r in 1:p){
-						FirstDerivative[r, ] <- t(motorhead) %*% X[,r]
-						for(h in 1:p){
-							nocturnus <- matrix(protector*X[,r]*X[,h], n, D - 1)
-							for(d in 1:(D-1)){
-								i <- (r-1)*(D-1) + d
-								for(d2 in 1:(D-1)){
-									j <- (h-1)*(D-1) + d2
-									if(j >= i){
-										kron_delta <- 0
-										if(d2 == d){kron_delta = 1}
-										SecondDerivative[i, j] <- sum(
-											nocturnus[,d]*(kron_delta - G[,d2,k]) )
-									}else{
-										SecondDerivative[i, j] <- SecondDerivative[j, i]
-									}
-								}
+						for(h in r:p){
+							nocturnus <- protector*X[,r]*X[,h]
+							range1 <- seq((r-1)*(D-1)+1, r*(D-1))
+							range2 <- seq((h-1)*(D-1)+1, h*(D-1))
+							SecondDerivative[range1, range2] <-
+								crossprod(nocturnus, G[,,k]) - diag(colSums(nocturnus))
+							if (r != h) {
+								SecondDerivative[range2, range1] <- SecondDerivative[range1, range2]
 							}
 						}
 					}
-					SecondDerivative <- -SecondDerivative
 					SecondDerivative[is.na(SecondDerivative)] <- 0
 					# N-R update
-					sepultura <- tryCatch(
-						qr.coef(qr(SecondDerivative, tol = 1e-300), c(t(FirstDerivative))),
-						error=function(e)return(0)
-					)
+					sepultura <- solve(SecondDerivative, c(FirstDerivative))
 				}
 				bVector <- c(b[,,k]) - sepultura*stepSize
 				b[,,k] <- matrix(bVector, nrow = D-1, ncol = p)
@@ -666,11 +601,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 			b[abs(b) > 10000] <- 0
 			
 			for(k in 1:K){
-				for(d in 1:(D-1)){
-					G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-					sum1[,d+1] <- G[,d,k]
-				}
-				lastCol <- rowLogSumExps(sum1)
+				G[,,k] <- tcrossprod(X, b[,,k])
+				lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 				G[,,k] <- G[,,k] - lastCol
 				theta[ , 1:(D-1), k] <- G[,,k]
 				theta[ , D, k] <- -lastCol
@@ -735,14 +667,14 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		D <- dim(b)[1]+1
 		G <- array(data = NA, dim = c(n, D - 1, K))
 		s <- rowSums(y)
-		FirstDerivative <- array(data = NA, dim = c(p, D-1) )
+		#FirstDerivative <- array(data = NA, dim = c(p, D-1) )
 		SecondDerivative <- array(data = NA, dim = c((D-1)*p, (D-1)*p) )
 		theta <- array(data = NA, dim = c(n, D, K))
 		llValues <- numeric(maxNR+1)
 		terminateNR <- FALSE
 		nr_iterations <- 0
 		sc <- numeric(maxNR)
-		sum1 <- matrix(0, nrow = n, ncol=D)
+		#sum1 <- matrix(0, nrow = n, ncol=D)
 		bStart <- b
 
 		pr <- apply(w, 2, mean)
@@ -751,11 +683,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		# initial state
 		
 		for(k in 1:K){
-			for(d in 1:(D-1)){
-				G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-				sum1[,d+1] <- G[,d,k]
-			}
-			lastCol <- rowLogSumExps(sum1)
+			G[,,k] <- tcrossprod(X, b[,,k])
+			lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 			G[,,k] <- G[,,k] - lastCol
 	#			G <- G/sum1
 			theta[ , 1:(D-1), k] <- G[,,k]
@@ -770,43 +699,29 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		while(nr_iterations < maxNR & (terminateNR == FALSE)){
 			nr_iterations <- nr_iterations + 1
 			for(k in 1:K){
-				for(d in 1:(D-1)){
-					G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-					sum1[,d+1] <- G[,d,k]
-				}
-				lastCol <- rowLogSumExps(sum1)
+				G[,,k] <- tcrossprod(X, b[,,k])
+				lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 				G[,,k] <- G[,,k] - lastCol
 				theta[ , 1:(D-1), k] <- G[,,k]
 				theta[ , D, k] <- -lastCol
 				G[,,k] <- exp(G[,,k])
 				motorhead <- matrix(rep(w[,k],D-1),ncol=D-1) * (y[,-D] - s*G[,,k])
 				protector <- s * w[,k] * G[,,k]
+				FirstDerivative <- crossprod(motorhead, X)
 				for(r in 1:p){
-					FirstDerivative[r, ] <- t(motorhead) %*% X[,r]
-					for(h in 1:p){
-						nocturnus <- matrix(protector*X[,r]*X[,h], n, D - 1)
-						for(d in 1:(D-1)){
-							i <- (r-1)*(D-1) + d
-							for(d2 in 1:(D-1)){
-								j <- (h-1)*(D-1) + d2
-								if(j >= i){
-									kron_delta <- 0
-									if(d2 == d){kron_delta = 1}
-									SecondDerivative[i, j] <- sum(
-										nocturnus[,d]*(kron_delta - G[,d2,k]) )
-								}else{
-									SecondDerivative[i, j] <- SecondDerivative[j, i]
-								}
-							}
+					for(h in r:p){
+						nocturnus <- protector*X[,r]*X[,h]
+						range1 <- seq((r-1)*(D-1)+1, r*(D-1))
+						range2 <- seq((h-1)*(D-1)+1, h*(D-1))
+						SecondDerivative[range1, range2] <-
+							crossprod(nocturnus, G[,,k]) - diag(colSums(nocturnus))
+						if (r != h) {
+							SecondDerivative[range2, range1] <- SecondDerivative[range1, range2]
 						}
 					}
 				}
-				SecondDerivative <- -SecondDerivative
 				# N-R update
-				sepultura <- tryCatch(
-					qr.coef(qr(SecondDerivative, tol = 1e-10), c(t(FirstDerivative))),
-					error=function(e)return(0)
-				)
+				sepultura <- solve(SecondDerivative, c(FirstDerivative))
 				bVector <- c(b[,,k]) - sepultura
 				b[,,k] <- matrix(bVector, nrow = D-1, ncol = p)
 				#
@@ -818,11 +733,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 			b[abs(b) > 10000] <- 0
 			
 			for(k in 1:K){
-				for(d in 1:(D-1)){
-					G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-					sum1[,d+1] <- G[,d,k]
-				}
-				lastCol <- rowLogSumExps(sum1)
+				G[,,k] <- tcrossprod(X, b[,,k])
+				lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 				G[,,k] <- G[,,k] - lastCol
 				theta[ , 1:(D-1), k] <- G[,,k]
 				theta[ , D, k] <- -lastCol
