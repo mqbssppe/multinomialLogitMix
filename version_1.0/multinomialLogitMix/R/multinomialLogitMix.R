@@ -27,6 +27,15 @@ expected_complete_LL <- function(y, X, b, w, pr){
 	return(cll)
 }
 
+.find_max_eigenvalue <- function(symmat, verbose = FALSE) {
+	lambda <- suppressWarnings(RSpectra::eigs_sym(symmat, 2, "LA", lower = FALSE,
+		opts = list(ncv = 200, maxitr = 2, tol = 10, retvec = FALSE)))
+	if (length(lambda$values) == 0) {
+		max(eigen(symmat, only.values = TRUE)$values)
+	} else {
+		max(lambda$values)
+	}
+}
 
 newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, verbose = FALSE){
 
@@ -52,151 +61,88 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		p <- dim(b)[2]
 		K <- dim(b)[3]
 		D <- dim(b)[1]+1
-		G <- array(data = NA, dim = c(n, D - 1, K))
+		J <- dim(b)[1]
+		G <- array(data = NA, dim = c(n, J, K))
 		s <- rowSums(y)
 		normConst <- lgamma(s + 1) - rowSums(lgamma(y + 1))
-		#FirstDerivative <- array(data = NA, dim = c(p, D-1) )
-		SecondDerivative <- array(data = NA, dim = c((D-1)*p, (D-1)*p) )
+		FD_const <- array(data = NA, dim = c(J, p, K))
+		FirstDerivative <- array(data = NA, dim = c(J, p, K))
+		SecondDerivative <- array(data = NA, dim = c(J*p, J*p, K))
 		theta <- array(data = NA, dim = c(n, D, K))
 		llValues <- numeric(maxNR+1)
-		terminateNR <- FALSE
 		nr_iterations <- 0
-		sc <- numeric(maxNR)
-		#sum1 <- matrix(0, nrow = n, ncol=D)
-		bStart <- b
 
-		pr <- apply(w, 2, mean)
-		pr <- pr/sum(pr)
-		unityMatrix <- diag(p*(D-1))
+		pr <- colMeans(w)
 		# initial state
-		bLongOld <- c()
-		cll <- 0
+		cll <- cllConst <- n * sum(pr * log(pr)) + sum(normConst)
 		for(k in 1:K){
 			G[,,k] <- tcrossprod(X, b[,,k])
 			lastCol <- rowLogSumExps(cbind(0, G[,,k]))
 			G[,,k] <- G[,,k] - lastCol
-	#			G <- G/sum1
-			theta[ , 1:(D-1), k] <- G[,,k]
-			theta[ , D, k] <- -lastCol
-			bLongOld <- c(bLongOld, b[,,k])
-			cll <- cll + w[,k] * ( log(pr[k]) + rowSums(y * theta[,,k]) + normConst)
+			theta[,,k] <- cbind(G[,,k], -lastCol)
+			cll <- cll + sum(w[,k] * rowSums(y * theta[,,k]))
+			FD_const[,,k] <- crossprod(y[,-D], X * w[,k])
 		}	
-		logLikelihoodOld <- sum(cll)
-		llValues[1] <- logLikelihoodOld			
-		thetaOld <- theta
-		Gold <- G
-	#	theta1 <- theta
-		bOld <- b
+		logLikelihoodOld <- llValues[1] <- cll
 		if(verbose){print(logLikelihoodOld)}
 		R <- R0
 		llDIFF <- 100
-		nr_iterations <- 0
-		SD_long <- matrix(0, K*(D-1)*p,  K*(D-1)*p)
-		while((nr_iterations < maxNR) & (abs(llDIFF) > 1e-3)){
-			nr_iterations	<- nr_iterations + 1
-			FD_long <- c()
-			bLongNew <- c()
-			cll <- 0
-			for(k in 1:K){
-	#			for(d in 1:(D-1)){
-	#				G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-	#				sum1[,d+1] <- G[,d,k]
-	#			}
-	#			lastCol <- rowLogSumExps(sum1)
-	#			G[,,k] <- G[,,k] - lastCol
-	#			theta[ , 1:(D-1), k] <- G[,,k]
-	#			theta[ , D, k] <- -lastCol
-	#			theta2 <- theta
-	#			print(sum(abs(theta2-theta1)))
+		# cache between iterations in case z<0 and retry
+		lambda1 <- numeric(K)
+		norm.SS <- numeric(K)
+		while((nr_iterations < maxNR) && (abs(llDIFF) > 1e-3)){
+			nr_iterations <- nr_iterations + 1
+			z <- -1
+			for (k in 1:K) {
 				G[,,k] <- exp(G[,,k])
-				motorhead <- matrix(rep(w[,k],D-1),ncol=D-1) * (y[,-D] - s*G[,,k])
-				protector <- s * w[,k] * G[,,k]
-				FirstDerivative <- crossprod(motorhead, X)
-				for(r in 1:p){
-					for(h in r:p){
-						nocturnus <- protector*X[,r]*X[,h]
-						range1 <- seq((r-1)*(D-1)+1, r*(D-1))
-						range2 <- seq((h-1)*(D-1)+1, h*(D-1))
-						SecondDerivative[range1, range2] <-
+				wX <- w[,k] * s * X
+				FirstDerivative[,,k] <- FD_const[,,k] - crossprod(G[,,k], wX)
+				for (r in 1:p) {
+					for (h in r:p) {
+						nocturnus <- wX[,r] * X[,h] * G[,,k]
+						SecondDerivative[(r-1) * J + 1:J, (h-1) * J + 1:J, k] <-
 							crossprod(nocturnus, G[,,k]) - diag(colSums(nocturnus))
-						if (r != h) {
-							SecondDerivative[range2, range1] <- SecondDerivative[range1, range2]
-						}
 					}
 				}
-				SecondDerivative[is.na(SecondDerivative)] <- 0
-				grammes <- ((k - 1) * (D-1) * p + 1):(k * (D-1) * p) 
-				stiles  <- grammes
-				SD_long[grammes, stiles] <- SecondDerivative
-				# compute alpha 
-				lambda.1 <- max(eigen(SecondDerivative, only.values = TRUE)$values)
-				norm.SS <-sqrt(sum(FirstDerivative^2))
-				alpha <- lambda.1 + R * norm.SS		
-				# compute modified Hessian
-				BB <- SecondDerivative - (alpha > 0) * alpha *unityMatrix			
-				FD_long <- c(FD_long, c(FirstDerivative))
-				# N-R update
-				sepultura <- solve(BB, c(FirstDerivative))
-				bVector <- c(b[,,k]) - sepultura
-				bVectorOld <- as.vector(b[,,k])
-				b[,,k] <- matrix(bVector, nrow = D-1, ncol = p)
-				bLongNew <- c(bLongNew, b[,,k])
-				G[,,k] <- tcrossprod(X, b[,,k])
-				lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-				G[,,k] <- G[,,k] - lastCol
-				theta[ , 1:(D-1), k] <- G[,,k]
-				theta[ , D, k] <- -lastCol
-	#			theta1 <- theta
-				cll <- cll + w[,k] * ( log(pr[k]) + rowSums(y * theta[,,k]) + normConst)
-				
+				lambda1[k] <- .find_max_eigenvalue(SecondDerivative[,,k])
+				norm.SS[k] <- sqrt(sum(FirstDerivative[,,k]^2))
 			}
-			logLikelihoodNew <- sum(cll)
-			llValues[nr_iterations + 1] <- logLikelihoodNew
-			llDIFF <- logLikelihoodNew - logLikelihoodOld 
-#			if (llDIFF < 0 ){
-#				
-#			}
+			b_next <- b
+			b_diff <- b[,,1]
+			while(z < 0) {
+				cll <- cllConst
+				delta.ll.LQA <- 0
+				for (k in 1:K) {
+					alpha <- max(0, lambda1[k] + R * norm.SS[k])
+					# compute modified Hessian
+					Ha <- SecondDerivative[,,k] - alpha * diag(J*p)
+					# N-R update
+					b_diff[] <- chol2inv(chol(-Ha)) %*% c(FirstDerivative[,,k])
+					b_next[,,k] <- b[,,k] + b_diff
+					G[,,k] <- tcrossprod(X, b_next[,,k])
+					lastCol <- rowLogSumExps(cbind(0, G[,,k]))
+					G[,,k] <- G[,,k] - lastCol
+					theta[,,k] <- cbind(G[,,k], -lastCol)
+					cll <- cll + sum(w[,k] * rowSums(y * theta[,,k]))
+					# quadratic approximation of the log-likelihood change
+					delta.ll.LQA <- delta.ll.LQA +
+						sum((FirstDerivative[,,k] + b_diff * alpha) * b_diff) / 2
+				}
+				llDIFF <- cll - logLikelihoodOld
+				z <- llDIFF / delta.ll.LQA
+				if (z < 0) R <- R * 2
+			}
+			b <- b_next
+			llValues[nr_iterations + 1] <- logLikelihoodOld <- cll
+			if(verbose){cat(paste0('i = ', nr_iterations, ', logL = ', round(cll,2), ', R = ', R,
+				', llDIFF = ', round(llDIFF,2), ', z = ', round(z,3)), '\n')}
 			# adjust R
-			dTheta <- bLongNew - bLongOld
-			ll.LQA <- logLikelihoodOld + FD_long %*% dTheta + 
-				(1/2)*t(dTheta) %*% SD_long %*% dTheta
-			delta.ll <- llDIFF
-			delta.ll.LQA <- ll.LQA - logLikelihoodOld
-			z <- delta.ll / delta.ll.LQA
-
-	# na valw an logdiff == 0 na stamataei 
-			if(delta.ll.LQA != 0){
-				if( z < 0){
-					nr_iterations	<- nr_iterations - 1
-					R <- R * 2
-					G <- Gold
-					theta <- thetaOld
-					b <- bOld
-				}else{
-		#			if(z < 0.1){
-		#				R <- R * 0.5
-		#
-		#			} 
-
-					if((.7 < z) & (z < 1.3)){
-						R <- R * 0.5
-
-					} else if(z > 2){
-						R <- R * 2
-					}
-					logLikelihoodOld <- logLikelihoodNew
-					bLongOld <- bLongNew
-					bOld <- b
-					thetaOld <- theta
-					Gold <- G
-					if(verbose){cat(paste0('i = ', nr_iterations, ', logL = ', round(logLikelihoodNew,2), ', R = ', R, 
-						', llDIFF = ', round(llDIFF,2), ', z = ', round(z,3)), '\n')}			
-
-				} 
+			if (abs(z - 1) < 0.3) {
+				R <- R * 0.5
+			} else if (z > 2) {
+				R <- R * 2
 			}
-		
 		}
-
 		
 		
 		result <- vector('list', length=3)
@@ -299,7 +245,7 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 				stiles  <- grammes
 				SD_long[grammes, stiles] <- SecondDerivative
 				# compute alpha 
-				lambda.1 <- max(eigen(SecondDerivative, only.values = TRUE)$values)
+				lambda.1 <- .find_max_eigenvalue(SecondDerivative)
 				norm.SS <-sqrt(sum(FirstDerivative^2))
 				alpha <- lambda.1 + R * norm.SS		
 				# compute modified Hessian
@@ -456,7 +402,7 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 				SecondDerivative[is.na(SecondDerivative)] <- 0
 				
 				# compute alpha 
-				lambda.1 <- max(eigen(SecondDerivative, only.values = TRUE)$values)
+				lambda.1 <- .find_max_eigenvalue(SecondDerivative)
 				norm.SS <-sqrt(sum(FirstDerivative^2))
 				alpha <- lambda.1 + R * norm.SS		
 				# compute modified Hessian
@@ -980,7 +926,7 @@ splitEM_GLM <- function(y, x, K, smallerModel = NULL, tsplit = 10, maxIter = 20,
 
 	parLoop <- vector("list", tsplit)
 	for (iter in 1:tsplit) {
-		if(verbose) print(paste("on split", iter, "of", tsplit))
+		if(verbose) print(paste("Split-small EM: on chain", iter, "of", tsplit))
 		if(split){
 			w <- matrix(0, nrow = n, ncol = K)
 			split.cluster <- sample(full.components, 1)
@@ -1046,6 +992,7 @@ shakeEM_GLM <- function(y, x, K, equalModel, tsplit = 10, maxIter = 20, emthresh
 
 	parLoop <- vector("list", tsplit)
 	for(iter in 1:tsplit){
+		if(verbose) print(paste("Shake-small EM: on chain", iter, "of", tsplit))
 		if(length(full.components) > 1){
 			w <- matrix(0, nrow = n, ncol = K)
 			clusters <- sample(full.components, 2)
