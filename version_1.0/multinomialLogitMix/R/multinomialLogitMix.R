@@ -680,33 +680,14 @@ mixLoglikelihood_GLM <- function (y, theta, pi){
 #    if (length(mean) != length(pi)) 
 #        stop(paste(sQuote("mean"), "must be a list of the same length as", 
 #            sQuote("pi")))
+    y <- as.matrix(y)
     s <- rowSums(y)
-    log_multinom_coefficient <-  lgamma(s+1) - rowSums(lgamma(y + 1))
-    g <- length(pi)
-    n <- dim(y)[1]
-    cols <- dim(y)[2]
-    nas <- 0
-    y <- matrix(y, nrow = n, ncol = cols)
-    logLike <- rep(0, n)
-    index <- 1:g
-    epsilon <- exp(-720)
-    thresh <- -745
-    nn <- 0
-    logpi <- log(pi)
-    ef <- matrix(logpi, nrow = n, ncol = g, byrow = T)
-    for (k in 1:g) {
-        ef[, k] <- ef[, k] + rowSums( y * theta[,,k] ) + log_multinom_coefficient
+    log_multinom_coefficient <- lgamma(s + 1) - rowSums(lgamma(y + 1))
+    ef <- outer(log_multinom_coefficient, log(pi), "+")
+    for (k in seq_along(pi)) {
+        ef[, k] <- ef[, k] + rowSums(y * theta[,,k])
     }
-    efmax <- apply(ef, 1, max)
-    wf_k <- ef
-    ef <- ef - efmax
-    logLike <- efmax + log(rowSums(exp(ef)))
-    return(
-	list(
-		ll = sum(logLike, na.rm = TRUE),
-		log_weighted_density_k = wf_k
-		)
-	)
+    list(ll = sum(rowLogSumExps(ef)), log_weighted_density_k = ef)
 }
 
 
