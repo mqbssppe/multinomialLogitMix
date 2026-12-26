@@ -1115,117 +1115,49 @@ log_dirichlet_pdf <- function (alpha, weights){
 # b	current value of regression coef
 # z	sim allocations
 # tau	step >0
-# A	optional scaling positive definite matrix (inverse Hessian)
-# pr	mixing proportions
 # nu2	prior variance for betas
 
-# note that mala_proposal() is not used
-# the mala_proposal_cpp() is used instead.
-mala_proposal <- function(y, X, b, z, tau, A = FALSE, pr, nu2){
+mala_proposal <- function(y, X, b, z, tau, nu2){
         n <- length(z)
         p <- dim(b)[2]
         K <- dim(b)[3]
         D <- dim(b)[1]+1
-        G <- array(data = 0, dim = c(n, D - 1, K))
         s <- rowSums(y)
-        normConst <- lgamma(s + 1) - rowSums(lgamma(y + 1))
-        FirstDerivative <- array(data = NA, dim = c(p, D-1) )
-        log_posterior_gradient <-  array(data = NA, dim = c(D-1, p, K) )
-        SecondDerivative <- array(data = NA, dim = c((D-1)*p, (D-1)*p) )
+        grad <- grad_prop <- array(data = 0, dim = c(D-1, p, K))
         theta <- theta_prop <- array(data = 0, dim = c(n, D, K))
-	sum1 <- matrix(0, nrow = n, ncol=D)
 
-	w <- matrix(0, n, K)
-	for(i in 1:n){
-		w[i, z[i]] = 1
-	}
-	cll <- 0
+	ll <- 0 # skip the same multinomial constant & mixing props in cll & cll_prop
 	for(k in 1:K){
-		for(d in 1:(D-1)){
-		        G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-		        sum1[,d+1] <- G[,d,k]
-		}
-		lastCol <- rowLogSumExps(sum1)
-#		print(lastCol[1])
-		G[,,k] <- G[,,k] - lastCol
-	#                       G <- G/sum1
-		theta[ , 1:(D-1), k] <- G[,,k]
-		theta[ , D, k] <- -lastCol
-		#bLongOld <- c(bLongOld, b[,,k])
-#		cll <- cll + w[,k] * ( log(pr[k]) + rowSums(y * theta[,,k]) + normConst)
-		cll <- cll + w[,k] * ( log(pr[k]) + rowSums(y * theta[,,k]))
-		G[,,k] <- exp(G[,,k])
-		motorhead <- matrix(rep(w[,k], D-1), ncol = D-1) * (y[,-D] - s*G[,,k])
-#		print(paste0('k = ', k))
-#		print(head(motorhead))
-		#protector <- w[ ,k] * G[ , , k]
-		for(r in 1:p){
-			FirstDerivative[r, ] <- t(motorhead) %*% X[,r]
-		}
-		log_posterior_gradient[,,k] <- t(FirstDerivative) - 	# log-likelihood term
-						b[,,k]/nu2	# prior term
+		i <- which(z == k) # w[i, k] = ifelse(z[i] == k, 1, 0)
+		theta[,,k] <- cbind(tcrossprod(X, b[,,k]), 0)
+		theta[,,k] <- theta[,,k] - rowLogSumExps(theta[,,k])
+		ll <- ll + sum(y[i,] * theta[i,,k])
+		G <- exp(theta[i, 1:(D-1), k])
+		grad[i,,k] <- crossprod(y[i,-D], X[i,]) - crossprod(G, X[i,] * s[i])
 	}
-	results <- vector('list', length = 4)
-	results[[4]] <- log_posterior_gradient	
-	
-#	print(G[1,,])
-#	print(theta[1,,])
-#	print(paste0('cll = ', sum(cll)))
-	npars <- (D-1)*p*K
-	if(A == FALSE){
-		A = diag(npars)
-	}else{
-#		inv Hessian
-	}
-
-	norm_rv <- array(rnorm(npars), dim = c(D - 1, p, K))
-
-
-#	prop_mean <- b + tau * A %*% log_posterior_gradient
-	prop_mean <- b + tau * log_posterior_gradient
-#	prop_var <- 2*tau*A
+	grad <- grad - b / nu2
+	b_prop <- prop_mean <- b + tau * grad
 	prop_var <- 2*tau
-	b_prop <- prop_mean + sqrt(prop_var) * norm_rv
+	b_prop[] <- c(b_prop) + sqrt(prop_var) * rnorm((D-1) * p * K)
 
-
-	cll_prop <- 0
-	sum1 <- matrix(0, nrow = n, ncol=D)
+	ll_prop <- 0
 	for(k in 1:K){
-		for(d in 1:(D-1)){
-		        G[,d,k] <- apply(X,1,function(x)t(b_prop[d,,k]) %*% x)
-		        sum1[,d+1] <- G[,d,k]
-		}
-		lastCol <- rowLogSumExps(sum1)
-		G[,,k] <- G[,,k] - lastCol
-	#                       G <- G/sum1
-		theta_prop[ , 1:(D-1), k] <- G[,,k]
-		theta_prop[ , D, k] <- -lastCol
-		#bLongOld <- c(bLongOld, b[,,k])
-#		cll_prop <- cll_prop + w[,k] * ( log(pr[k]) + rowSums(y * theta_prop[,,k]) + normConst)
-		cll_prop <- cll_prop + w[,k] * ( log(pr[k]) + rowSums(y * theta_prop[,,k]))
-		G[,,k] <- exp(G[,,k])
-		motorhead <- matrix(rep(w[,k], D-1), ncol = D-1) * (y[,-D] - s*G[,,k])
-		#protector <- w[ ,k] * G[ , , k]
-		for(r in 1:p){
-			FirstDerivative[r, ] <- t(motorhead) %*% X[,r]
-		}
-		log_posterior_gradient[,,k] <- t(FirstDerivative) - 	# log-likelihood term
-						b_prop[,,k]/nu2	# prior term
+		i <- which(z == k)
+		theta_prop[,,k] <- cbind(tcrossprod(X, b_prop[,,k]), 0)
+		theta_prop[,,k] <- theta_prop[,,k] - rowLogSumExps(theta_prop[,,k])
+		ll_prop <- ll_prop + sum(y[i,] * theta_prop[i,,k])
+		G <- exp(theta[i, 1:(D-1), k])
+		grad_prop[i,,k] <- crossprod(y[i,-D], X[i,]) - crossprod(G, X[i,] * s[i])
 	}
-	old_mean <- b_prop + tau * log_posterior_gradient
-#	prop_var <- 2*tau*A
+	grad_prop <- grad_prop - b_prop / nu2
+	old_mean <- b_prop + tau * grad_prop
 	old_var <- 2*tau
-
-#	print(paste0('cll_prop = ', sum(cll_prop)))
 	
 	log_priorRatio <- sum(dnorm(b_prop, mean = 0, sd = sqrt(nu2), log = TRUE)) - 
 		sum(dnorm(b, mean = 0, sd = sqrt(nu2), log = TRUE))
 	log_proposalRatio <- sum(dnorm(b, old_mean, sqrt(old_var), log = TRUE)) - 
 				sum(dnorm(b_prop, prop_mean, sqrt(prop_var), log = TRUE))
-	lar <- sum(cll_prop) - sum(cll) + log_priorRatio + log_proposalRatio
-#	print(paste0('log_priorRatio = ', log_priorRatio))
-#	print(paste0('log_proposalRatio = ', log_proposalRatio))
-#	print(paste0('lar = ', lar))
+	lar <- ll_prop - ll + log_priorRatio + log_proposalRatio
 
 	acceptance = 0
 	if(log(runif(1)) < lar){
@@ -1234,9 +1166,11 @@ mala_proposal <- function(y, X, b, z, tau, A = FALSE, pr, nu2){
 		acceptance = 1
 	}
 
+	results <- vector("list", 4)
 	results[[1]] <- theta
 	results[[2]] <- b
 	results[[3]] <- acceptance
+	results[[4]] <- grad
 
 	names(results) <- c('theta', 'b', 'acceptance', 'gradient')
 	return(results)
@@ -1334,8 +1268,8 @@ gibbs_mala_sampler <- function(y, X, tau = 0.00003, nu2,  K, mcmc_iter = 100, al
 	min_weight <- 1e-300
 	for(iter in 2:mcmc_iter){
 
-#		metropolis_step <- mala_proposal(y = y, X = X, b = b, z = z, tau = tau, A = FALSE, pr = pr, nu2 = nu2)
-		metropolis_step <- mala_proposal_cpp(y = y, X = X, b = b, z = z, tau = tau, pr = pr, nu2 = nu2)
+		metropolis_step <- mala_proposal(y = y, X = X, b = b, z = z, tau = tau, nu2 = nu2)
+#		metropolis_step <- mala_proposal_cpp(y = y, X = X, b = b, z = z, tau = tau, pr = pr, nu2 = nu2)
 		theta <- metropolis_step$theta
 		if(metropolis_step$acceptance == 1){
 			b <- metropolis_step$b
