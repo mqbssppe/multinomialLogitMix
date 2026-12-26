@@ -62,7 +62,6 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		K <- dim(b)[3]
 		D <- dim(b)[1]+1
 		J <- dim(b)[1]
-		G <- array(data = NA, dim = c(n, J, K))
 		s <- rowSums(y)
 		normConst <- lgamma(s + 1) - rowSums(lgamma(y + 1))
 		FD_const <- array(data = NA, dim = c(J, p, K))
@@ -76,10 +75,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		# initial state
 		cll <- cllConst <- n * sum(pr * log(pr)) + sum(normConst)
 		for(k in 1:K){
-			G[,,k] <- tcrossprod(X, b[,,k])
-			lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-			G[,,k] <- G[,,k] - lastCol
-			theta[,,k] <- cbind(G[,,k], -lastCol)
+			theta[,,k] <- cbind(tcrossprod(X, b[,,k]), 0)
+			theta[,,k] <- theta[,,k] - rowLogSumExps(theta[,,k])
 			cll <- cll + sum(w[,k] * rowSums(y * theta[,,k]))
 			FD_const[,,k] <- crossprod(y[,-D], X * w[,k])
 		}	
@@ -94,14 +91,14 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 			nr_iterations <- nr_iterations + 1
 			z <- -1
 			for (k in 1:K) {
-				G[,,k] <- exp(G[,,k])
+				G <- exp(theta[, 1:J, k])
 				wX <- w[,k] * s * X
-				FirstDerivative[,,k] <- FD_const[,,k] - crossprod(G[,,k], wX)
+				FirstDerivative[,,k] <- FD_const[,,k] - crossprod(G, wX)
 				for (r in 1:p) {
 					for (h in r:p) {
-						nocturnus <- wX[,r] * X[,h] * G[,,k]
+						nocturnus <- wX[,r] * X[,h] * G
 						SecondDerivative[(r-1) * J + 1:J, (h-1) * J + 1:J, k] <-
-							crossprod(nocturnus, G[,,k]) - diag(colSums(nocturnus))
+							crossprod(nocturnus, G) - diag(colSums(nocturnus))
 					}
 				}
 				lambda1[k] <- .find_max_eigenvalue(SecondDerivative[,,k])
@@ -119,10 +116,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 					# N-R update
 					b_diff[] <- chol2inv(chol(-Ha)) %*% c(FirstDerivative[,,k])
 					b_next[,,k] <- b[,,k] + b_diff
-					G[,,k] <- tcrossprod(X, b_next[,,k])
-					lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-					G[,,k] <- G[,,k] - lastCol
-					theta[,,k] <- cbind(G[,,k], -lastCol)
+					theta[,,k] <- cbind(tcrossprod(X, b_next[,,k]), 0)
+					theta[,,k] <- theta[,,k] - rowLogSumExps(theta[,,k])
 					cll <- cll + sum(w[,k] * rowSums(y * theta[,,k]))
 					# quadratic approximation of the log-likelihood change
 					delta.ll.LQA <- delta.ll.LQA +
@@ -175,7 +170,6 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		K <- dim(b)[3]
 		D <- dim(b)[1]+1
 		J <- dim(b)[1]
-		G <- array(data = NA, dim = c(n, J, K))
 		s <- rowSums(y)
 		FD_const <- array(data = NA, dim = c(J, p, K))
 		FirstDerivative <- array(data = NA, dim = c(J, p, K))
@@ -186,10 +180,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		pr <- colMeans(w)
 		# initial state
 		for(k in 1:K){
-			G[,,k] <- tcrossprod(X, b[,,k])
-			lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-			G[,,k] <- G[,,k] - lastCol
-			theta[,,k] <- cbind(G[,,k], -lastCol)
+			theta[,,k] <- cbind(tcrossprod(X, b[,,k]), 0)
+			theta[,,k] <- theta[,,k] - rowLogSumExps(theta[,,k])
 			FD_const[,,k] <- crossprod(y[,-D], X * w[,k])
 		}	
 		logLikelihoodOld <- mixLoglikelihood_GLM(y = y, theta = theta, pi = pr)$ll
@@ -203,14 +195,14 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 			nr_iterations	<- nr_iterations + 1
 			z <- -1
 			for(k in 1:K){
-				G[,,k] <- exp(G[,,k])
+				G <- exp(theta[, 1:J, k])
 				wX <- w[,k] * s * X
-				FirstDerivative[,,k] <- FD_const[,,k] - crossprod(G[,,k], wX)
+				FirstDerivative[,,k] <- FD_const[,,k] - crossprod(G, wX)
 				for(r in 1:p){
 					for(h in r:p){
-						nocturnus <- wX[,r] * X[,h] * G[,,k]
+						nocturnus <- wX[,r] * X[,h] * G
 						SecondDerivative[(r-1) * J + 1:J, (h-1) * J + 1:J, k] <-
-							crossprod(nocturnus, G[,,k]) - diag(colSums(nocturnus))
+							crossprod(nocturnus, G) - diag(colSums(nocturnus))
 					}
 				}
 				lambda1[k] <- .find_max_eigenvalue(SecondDerivative[,,k])
@@ -227,10 +219,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 					# N-R update
 					b_diff[] <- chol2inv(chol(-Ha)) %*% c(FirstDerivative[,,k])
 					b_next[,,k] <- b[,,k] + b_diff
-					G[,,k] <- tcrossprod(X, b_next[,,k])
-					lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-					G[,,k] <- G[,,k] - lastCol
-					theta[,,k] <- cbind(G[,,k], -lastCol)
+					theta[,,k] <- cbind(tcrossprod(X, b_next[,,k]), 0)
+					theta[,,k] <- theta[,,k] - rowLogSumExps(theta[,,k])
 					# quadratic approximation of the log-likelihood change
 					delta.ll.LQA <- delta.ll.LQA +
 						sum((FirstDerivative[,,k] + b_diff * alpha) * b_diff) / 2
