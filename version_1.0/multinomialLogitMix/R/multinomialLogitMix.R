@@ -147,8 +147,8 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		names(result) <- c('b','theta','ll')
 		return(result)
 
-	}else if(method == 4){
-#		ridge + adjust step size + observed log-ll evaluation
+	}else if(method %in% 3:4){
+#		ridge + adjust(4) or no-adjust(3) step size + observed log-ll evaluation
 	#	Input
 	#---------------------------------------------------------------------------
 	#	b:	Regression coefficients on the previous iteration of the EM
@@ -175,6 +175,7 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		FirstDerivative <- array(data = NA, dim = c(J, p, K))
 		SecondDerivative <- array(data = NA, dim = c(J*p, J*p, K))
 		theta <- array(data = NA, dim = c(n, D, K))
+		llValues <- numeric(maxNR+1)
 		nr_iterations <- 0
 
 		pr <- colMeans(w)
@@ -185,6 +186,7 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 			FD_const[,,k] <- crossprod(y[,-D], X * w[,k])
 		}	
 		logLikelihoodOld <- mixLoglikelihood_GLM(y = y, theta = theta, pi = pr)$ll
+		llValues[1] <- logLikelihoodOld
 		if(verbose){print(logLikelihoodOld)}
 		R <- R0
 		llDIFF <- 100
@@ -228,12 +230,16 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 				logLikelihoodNew <- mixLoglikelihood_GLM(y = y, theta = theta, pi = pr)$ll
 				llDIFF <- logLikelihoodNew - logLikelihoodOld
 				z <- llDIFF / delta.ll.LQA
-				if (z < 0) R <- R * 2
+				if (z < 0) {
+					if (method == 3) break
+					R <- R * 2
+				}
 			}
 			b <- b_next
-			logLikelihoodOld <- logLikelihoodNew
+			llValues[nr_iterations + 1] <- logLikelihoodOld <- logLikelihoodNew
 			if(verbose){cat(paste0('i = ', nr_iterations, ', logL = ', round(logLikelihoodNew,2),
 				', R = ', R, ', llDIFF = ', round(llDIFF,2), ', z = ', round(z,3)), '\n')}
+			if (method == 3) next
 			# adjust R
 			if (abs(z - 1) < 0.3) {
 				R <- R * 0.5
@@ -243,14 +249,15 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		}
 		
 		
-		result <- vector('list', length=2)
+		result <- vector('list', length=3)
 		result[[1]] <- b
 		result[[2]] <- theta
-		names(result) <- c('b','theta')
+		result[[3]] <- llValues
+		names(result) <- c('b','theta','ll')
 		return(result)
 
-	}else if(method == 3){
-#		ridge + no adjust step size
+	}else if(method %in% 1:2){
+#		nr with(2) or without(1) step-size adjustment
 	#	Input
 	#---------------------------------------------------------------------------
 	#	b:	Regression coefficients on the previous iteration of the EM
@@ -271,378 +278,72 @@ newton_raphson_mstep <- function(y, X, b, w, maxNR = 5, R0 = 0.1, method = 5, ve
 		p <- dim(b)[2]
 		K <- dim(b)[3]
 		D <- dim(b)[1]+1
-		G <- array(data = NA, dim = c(n, D - 1, K))
+		J <- dim(b)[1]
 		s <- rowSums(y)
-		#FirstDerivative <- array(data = NA, dim = c(p, D-1) )
-		SecondDerivative <- array(data = NA, dim = c((D-1)*p, (D-1)*p) )
+		FD_const <- array(data = NA, dim = c(J, p, K))
+		FirstDerivative <- array(data = NA, dim = c(J, p, K))
+		SecondDerivative <- array(data = NA, dim = c(J*p, J*p, K))
 		theta <- array(data = NA, dim = c(n, D, K))
-		terminateNR <- FALSE
+		llValues <- numeric(maxNR+1)
 		nr_iterations <- 0
-		sc <- numeric(maxNR)
-		#sum1 <- matrix(0, nrow = n, ncol=D)
-		bStart <- b
 
-		pr <- apply(w, 2, mean)
-		pr <- pr/sum(pr)
-		unityMatrix <- diag(p*(D-1))
-		# initial state
-		
-		for(k in 1:K){
-			G[,,k] <- tcrossprod(X, b[,,k])
-			lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-			G[,,k] <- G[,,k] - lastCol
-	#			G <- G/sum1
-			theta[ , 1:(D-1), k] <- G[,,k]
-			theta[ , D, k] <- -lastCol
-		}	
-		logLikelihoodOld <- mixLoglikelihood_GLM(y = y, theta = theta, pi = pr)$ll
-		thetaOld <- theta
-		bOld <- b
-		if(verbose){print(logLikelihoodOld)}
-		R <- R0
-		llDIFF <- 100
-		nr_iterations <- 0
-		while((nr_iterations < maxNR) & (llDIFF > 1e-3)){
-			nr_iterations	<- nr_iterations + 1
-			for(k in 1:K){
-				#for(d in 1:(D-1)){
-				#	G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-				#	sum1[,d+1] <- G[,d,k]
-				#}
-				#lastCol <- rowLogSumExps(sum1)
-				#G[,,k] <- G[,,k] - lastCol
-				#theta[ , 1:(D-1), k] <- G[,,k]
-				#theta[ , D, k] <- -lastCol
-				G[,,k] <- exp(G[,,k])
-				motorhead <- matrix(rep(w[,k],D-1),ncol=D-1) * (y[,-D] - s*G[,,k])
-				protector <- s * w[,k] * G[,,k]
-				FirstDerivative <- crossprod(motorhead, X)
-				for(r in 1:p){
-					for(h in r:p){
-						nocturnus <- protector*X[,r]*X[,h]
-						range1 <- seq((r-1)*(D-1)+1, r*(D-1))
-						range2 <- seq((h-1)*(D-1)+1, h*(D-1))
-						SecondDerivative[range1, range2] <-
-							crossprod(nocturnus, G[,,k]) - diag(colSums(nocturnus))
-						if (r != h) {
-							SecondDerivative[range2, range1] <- SecondDerivative[range1, range2]
-						}
-					}
-				}
-				SecondDerivative[is.na(SecondDerivative)] <- 0
-				
-				# compute alpha 
-				lambda.1 <- .find_max_eigenvalue(SecondDerivative)
-				norm.SS <-sqrt(sum(FirstDerivative^2))
-				alpha <- lambda.1 + R * norm.SS		
-				# compute modified Hessian
-				BB <- SecondDerivative - (alpha > 0) * alpha *unityMatrix			
-				
-				# N-R update
-				sepultura <- solve(BB, c(FirstDerivative))
-				bVector <- c(b[,,k]) - sepultura
-				bVectorOld <- as.vector(b[,,k])
-				b[,,k] <- matrix(bVector, nrow = D-1, ncol = p)
-
-				G[,,k] <- tcrossprod(X, b[,,k])
-				lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-				G[,,k] <- G[,,k] - lastCol
-				theta[ , 1:(D-1), k] <- G[,,k]
-				theta[ , D, k] <- -lastCol
-				
-			}
-			logLikelihoodNew <- mixLoglikelihood_GLM(y = y, theta = theta, pi = pr)$ll
-			llDIFF <- logLikelihoodNew - logLikelihoodOld 
-			# adjust R
-			#dTheta <- bVector - bVectorOld
-			#negll.LQA <- - (-logLikelihoodOld + c(t(FirstDerivative)) %*% dTheta + 
-			#	(1/2)*t(dTheta) %*% SecondDerivative %*% dTheta)
-			#delta.negll <- - llDIFF
-			#delta.negll.LQA <- negll.LQA + logLikelihoodOld
-			#z <- delta.negll / delta.negll.LQA
-			#if( z < 0){R <- R * 4} else if((.7 < z) & (z < 1.3)){R <- R * 0.4} else if(z > 2){R <- R * 4}
-			if(verbose){cat(paste0('logL = ', round(logLikelihoodNew,2), ', R = ', R, 
-				', llDIFF = ', round(llDIFF,2)), '\n')}			
-			logLikelihoodOld <- logLikelihoodNew
-
-		
-		}
-
-		
-		
-		result <- vector('list', length=2)
-		result[[1]] <- b
-		result[[2]] <- theta
-		names(result) <- c('b','theta')
-		return(result)
-
-	}else if(method == 2){
-#		nr with adjust step size
-	#	Input
-	#---------------------------------------------------------------------------
-	#	b:	Regression coefficients on the previous iteration of the EM
-	#		format:	(D-1) x p x K array		
-	#	w:	posterior probabilities computed at the E-step
-	#		format:	n x K matrix (row-sums=1)
-	#	maxNR:	Maximum number of NR loops
-	#		format:	positive integer
-	#---------------------------------------------------------------------------
-	#
-	#	Output
-	#
-	#---------------------------------------------------------------------------
-	#	b:	updated values of b
-	#	theta:	corresponding multinomial prob per subject (n x D x K array)
-	#---------------------------------------------------------------------------
-		n <- dim(w)[1]
-		p <- dim(b)[2]
-		K <- dim(b)[3]
-		D <- dim(b)[1]+1
-		G <- array(data = NA, dim = c(n, D - 1, K))
-		s <- rowSums(y)
-		#FirstDerivative <- array(data = NA, dim = c(p, D-1) )
-		SecondDerivative <- array(data = NA, dim = c((D-1)*p, (D-1)*p) )
-		theta <- array(data = NA, dim = c(n, D, K))
-		terminateNR <- FALSE
-		nr_iterations <- 0
-		sc <- numeric(maxNR)
-		#sum1 <- matrix(0, nrow = n, ncol=D)
-		bStart <- b
-
-		pr <- apply(w, 2, mean)
-		pr <- pr/sum(pr)
+		pr <- colMeans(w)
 		
 		# initial state
 		stepSize <- 1
 		for(k in 1:K){
-			G[,,k] <- tcrossprod(X, b[,,k])
-			lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-			G[,,k] <- G[,,k] - lastCol
-	#			G <- G/sum1
-			theta[ , 1:(D-1), k] <- G[,,k]
-			theta[ , D, k] <- -lastCol
-			G[,,k] <- exp(G[,,k])
+			theta[,,k] <- cbind(tcrossprod(X, b[,,k]), 0)
+			theta[,,k] <- theta[,,k] - rowLogSumExps(theta[,,k])
+			FD_const[,,k] <- crossprod(y[,-D], X * w[,k])
 		}
 
-		Gold <- G	
-		logLikelihoodOld <- mixLoglikelihood_GLM(y = y, theta = theta, pi = pr)$ll
-		thetaOld <- theta
-		bOld <- b
-		#print(logLikelihoodOld)	
-		reDO <- FALSE
-
-		while(nr_iterations < maxNR & (terminateNR == FALSE)){
-			nr_iterations <- nr_iterations + 1
-			for(k in 1:K){
-				#for(d in 1:(D-1)){
-				#	G[,d,k] <- apply(X,1,function(x)t(b[d,,k]) %*% x)
-				#	sum1[,d+1] <- G[,d,k]
-				#}
-				#lastCol <- rowLogSumExps(sum1)
-				#G[,,k] <- G[,,k] - lastCol
-				#theta[ , 1:(D-1), k] <- G[,,k]
-				#theta[ , D, k] <- -lastCol
-				#G[,,k] <- exp(G[,,k])
-				if(reDO == FALSE){
-					motorhead <- matrix(rep(w[,k],D-1),ncol=D-1) * (y[,-D] - s*G[,,k])
-					protector <- s * w[,k] * G[,,k]
-					FirstDerivative <- crossprod(motorhead, X)
-					for(r in 1:p){
-						for(h in r:p){
-							nocturnus <- protector*X[,r]*X[,h]
-							range1 <- seq((r-1)*(D-1)+1, r*(D-1))
-							range2 <- seq((h-1)*(D-1)+1, h*(D-1))
-							SecondDerivative[range1, range2] <-
-								crossprod(nocturnus, G[,,k]) - diag(colSums(nocturnus))
-							if (r != h) {
-								SecondDerivative[range2, range1] <- SecondDerivative[range1, range2]
-							}
-						}
-					}
-					SecondDerivative[is.na(SecondDerivative)] <- 0
-					# N-R update
-					sepultura <- solve(SecondDerivative, c(FirstDerivative))
-				}
-				bVector <- c(b[,,k]) - sepultura*stepSize
-				b[,,k] <- matrix(bVector, nrow = D-1, ncol = p)
-				#
-				
-			}
-			if(is.na(min(range(b)))){
-				#print('NA in NR')
-				terminateNR = TRUE
-			}
-			b[is.na(b)] = 0
-			theta[is.na(theta)] <- -745
-			b[abs(b) > 10000] <- 0
-			
-			for(k in 1:K){
-				G[,,k] <- tcrossprod(X, b[,,k])
-				lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-				G[,,k] <- G[,,k] - lastCol
-				theta[ , 1:(D-1), k] <- G[,,k]
-				theta[ , D, k] <- -lastCol
-				G[,,k] <- exp(G[,,k])
-			}	
-
-
-			logLikelihoodNew <- mixLoglikelihood_GLM(y = y, theta = theta, pi = pr)$ll
-			derivNormDiff <- logLikelihoodOld - logLikelihoodNew
-
-			if( (derivNormDiff > 0) | (logLikelihoodNew == 0)  ){
-			#	cat('[WARNING] Newton-Raphson adjusted because logL decreased.','\n')
-				b <- bOld
-				theta <- thetaOld
-				G <- Gold
-				stepSize <- stepSize/2
-				nr_iterations <- nr_iterations - 1
-				reDO <- TRUE
-			}else{
-				if((abs(derivNormDiff) < 1e-6) | (terminateNR == TRUE)){
-					terminateNR <- TRUE
-				}else{
-					bOld <- b
-					thetaOld <- theta
-					Gold <- G
-					logLikelihoodOld <- logLikelihoodNew
-					reDO <- FALSE
-				}
-			}
-			#print(c(nr_iterations, logLikelihoodNew, stepSize))
-			#print(b)
-		}
-		
-		
-		result <- vector('list', length=2)
-		result[[1]] <- b
-		result[[2]] <- theta
-		names(result) <- c('b','theta')
-		return(result)
-
-	}else if(method == 1){
-#		nr no adjust step size
-	#	Input
-	#---------------------------------------------------------------------------
-	#	b:	Regression coefficients on the previous iteration of the EM
-	#		format:	(D-1) x p x K array		
-	#	w:	posterior probabilities computed at the E-step
-	#		format:	n x K matrix (row-sums=1)
-	#	maxNR:	Maximum number of NR loops
-	#		format:	positive integer
-	#---------------------------------------------------------------------------
-	#
-	#	Output
-	#
-	#---------------------------------------------------------------------------
-	#	b:	updated values of b
-	#	theta:	corresponding multinomial prob per subject (n x D x K array)
-	#---------------------------------------------------------------------------
-		n <- dim(w)[1]
-		p <- dim(b)[2]
-		K <- dim(b)[3]
-		D <- dim(b)[1]+1
-		G <- array(data = NA, dim = c(n, D - 1, K))
-		s <- rowSums(y)
-		#FirstDerivative <- array(data = NA, dim = c(p, D-1) )
-		SecondDerivative <- array(data = NA, dim = c((D-1)*p, (D-1)*p) )
-		theta <- array(data = NA, dim = c(n, D, K))
-		llValues <- numeric(maxNR+1)
-		terminateNR <- FALSE
-		nr_iterations <- 0
-		sc <- numeric(maxNR)
-		#sum1 <- matrix(0, nrow = n, ncol=D)
-		bStart <- b
-
-		pr <- apply(w, 2, mean)
-		pr <- pr/sum(pr)
-		
-		# initial state
-		
-		for(k in 1:K){
-			G[,,k] <- tcrossprod(X, b[,,k])
-			lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-			G[,,k] <- G[,,k] - lastCol
-	#			G <- G/sum1
-			theta[ , 1:(D-1), k] <- G[,,k]
-			theta[ , D, k] <- -lastCol
-		}	
 		logLikelihoodOld <- mixLoglikelihood_GLM(y = y, theta = theta, pi = pr)$ll
 		llValues[1] <- logLikelihoodOld
-		if(verbose){cat(paste0('iter = ', 0, ', ll = ', round(logLikelihoodOld,2)),'\n')}
-		thetaOld <- theta
-		bOld <- b
-	#	print(logLikelihoodOld)	
-		while(nr_iterations < maxNR & (terminateNR == FALSE)){
+		if(verbose){print(logLikelihoodOld)}
+
+		derivNormDiff <- -1
+		b_next <- b
+		b_diff <- b[,,1]
+		while(nr_iterations < maxNR && abs(derivNormDiff) < 1e-3){
 			nr_iterations <- nr_iterations + 1
 			for(k in 1:K){
-				G[,,k] <- tcrossprod(X, b[,,k])
-				lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-				G[,,k] <- G[,,k] - lastCol
-				theta[ , 1:(D-1), k] <- G[,,k]
-				theta[ , D, k] <- -lastCol
-				G[,,k] <- exp(G[,,k])
-				motorhead <- matrix(rep(w[,k],D-1),ncol=D-1) * (y[,-D] - s*G[,,k])
-				protector <- s * w[,k] * G[,,k]
-				FirstDerivative <- crossprod(motorhead, X)
+				G <- exp(theta[, 1:J, k])
+				wX <- w[,k] * s * X
+				FirstDerivative[,,k] <- FD_const[,,k] - crossprod(G, wX)
 				for(r in 1:p){
 					for(h in r:p){
-						nocturnus <- protector*X[,r]*X[,h]
-						range1 <- seq((r-1)*(D-1)+1, r*(D-1))
-						range2 <- seq((h-1)*(D-1)+1, h*(D-1))
-						SecondDerivative[range1, range2] <-
-							crossprod(nocturnus, G[,,k]) - diag(colSums(nocturnus))
-						if (r != h) {
-							SecondDerivative[range2, range1] <- SecondDerivative[range1, range2]
-						}
+						nocturnus <- wX[,r] * X[,h] * G
+						SecondDerivative[(r-1) * J + 1:J, (h-1) * J + 1:J, k] <-
+							crossprod(nocturnus, G) - diag(colSums(nocturnus))
 					}
 				}
-				# N-R update
-				sepultura <- solve(SecondDerivative, c(FirstDerivative))
-				bVector <- c(b[,,k]) - sepultura
-				b[,,k] <- matrix(bVector, nrow = D-1, ncol = p)
-				#
-				
 			}
-			
-			b[is.na(b)] <- 0
-			theta[is.na(theta)] <- -745
-			b[abs(b) > 10000] <- 0
-			
-			for(k in 1:K){
-				G[,,k] <- tcrossprod(X, b[,,k])
-				lastCol <- rowLogSumExps(cbind(0, G[,,k]))
-				G[,,k] <- G[,,k] - lastCol
-				theta[ , 1:(D-1), k] <- G[,,k]
-				theta[ , D, k] <- -lastCol
-			}	
-
-
-			logLikelihoodNew <- mixLoglikelihood_GLM(y = y, theta = theta, pi = pr)$ll
-			llValues[nr_iterations+1] <- logLikelihoodNew
-			if(verbose){cat(paste0('iter = ', nr_iterations, ', ll = ', 
-					round(logLikelihoodNew, 2)),'\n')}
-			derivNormDiff <- logLikelihoodOld - logLikelihoodNew
-			if( is.na(derivNormDiff) ){
-	#			cat('[WARNING] Newton-Raphson terminated early due to underflows.','\n')
-				terminateNR <- TRUE
-				b <- bOld
-				theta <- thetaOld
-			}else{
-				if( derivNormDiff > 0 ){
-	#				cat('[WARNING] Newton-Raphson terminated because logL decreased.','\n')
-					terminateNR <- TRUE
-					b <- bOld
-					theta <- thetaOld
+			while (derivNormDiff < 0) {
+				for (k in 1:K) {
+					# N-R update
+					b_diff[] <- chol2inv(chol(-SecondDerivative[,,k])) %*% c(FirstDerivative[,,k])
+					b_next[,,k] <- b[,,k] + b_diff * stepSize
+					theta[,,k] <- cbind(tcrossprod(X, b_next[,,k]), 0)
+					theta[,,k] <- theta[,,k] - rowLogSumExps(theta[,,k])
 				}
-				if(abs(derivNormDiff) < 1e-6){
-					terminateNR <- TRUE
-				}else{
-					bOld <- b
-					thetaOld <- theta
-					logLikelihoodOld <- logLikelihoodNew
+				logLikelihoodNew <- mixLoglikelihood_GLM(y = y, theta = theta, pi = pr)$ll
+				derivNormDiff <- logLikelihoodNew - logLikelihoodOld
+				if (derivNormDiff < 0) {
+					if (method == 1) {
+						message("[WARNING] Newton-Raphson terminated because logL decreased.")
+						terminateNR <- TRUE
+						break
+					} else {
+						message("[WARNING] Newton-Raphson adjusted because logL decreased.")
+						stepSize <- stepSize / 2
+					}
 				}
 			}
-			#print(logLikelihoodNew)
+			llValues[nr_iterations + 1] <- logLikelihoodOld <- logLikelihoodNew
+			if(verbose){cat(paste0('i = ', nr_iterations, ', logL = ', round(logLikelihoodNew,2),
+				', stepSize = ', stepSize, ', llDIFF = ', round(derivNormDiff,2)), '\n')}
+			if (terminateNR) break
+			b <- b_next
 		}
 		
 		
